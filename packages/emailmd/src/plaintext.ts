@@ -8,6 +8,7 @@ import {
   MARKER_HERO_CLOSE,
   EMPTY_TABLE_HEADER_RE,
 } from './constants.js';
+import { findElements, replaceElements, replaceTags, stripTags, TagPairs, throughLastTag } from './html-scan.js';
 import { createTagScanner } from './template-tags.js';
 import { parseChart, resolveChartMax } from './chart.js';
 import { barPercent, parseNumber, TREND_ARROWS } from './bar.js';
@@ -127,7 +128,7 @@ export function toPlainText(html: string): string {
   // Convert headings to UPPERCASE (preserving template token case). Entities
   // are decoded first so their names are not uppercased out of recognition,
   // then the markup characters are escaped again for the final strip and decode.
-  text = text.replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, (_, content) => {
+  text = replaceElements(text, { open: /<h[1-6]/i, close: /<\/h[1-6]>/i, singleLine: true }, (content) => {
     const upper = toUpperCasePreserveTokens(decodeEntities(stripTags(content)));
     return `\n${escapeMarkup(upper)}\n`;
   });
@@ -135,9 +136,10 @@ export function toPlainText(html: string): string {
   // Convert images to [Image: alt], with the caption (if any) on the next line.
   // A linked image can carry its caption on the link instead; it goes after
   // the link's URL, the same place it sits under the image in the HTML.
-  text = text.replace(
-    /<a\s+(?!\s)([^>]*)>\s*<img\s+(?!\s)([^>]*)>\s*<\/a>/gi,
-    (match, linkAttrs: string, imgAttrs: string) => {
+  text = replaceLinks(
+    text,
+    /<a\s+(?!\s)([^>]*)>\s*<img\s+(?!\s)([^>]*)>\s*<\/a>/iy,
+    ([match, linkAttrs, imgAttrs]) => {
       const caption = /caption="([^"]*)"/i.exec(linkAttrs)?.[1];
       const href = /href="([^"]*)"/i.exec(linkAttrs)?.[1];
       if (!caption || /caption="/i.test(imgAttrs) || href === undefined) return match;
@@ -145,7 +147,7 @@ export function toPlainText(html: string): string {
       return label ? `${linkToText(href, label)}\n${caption}` : `${caption} (${href})`;
     },
   );
-  text = text.replace(/<img\s+(?!\s)([^>]*)>/gi, (_, attrString: string) => {
+  text = replaceTags(text, /<img\s+(?!\s)([^>]*)>/gi, (_, attrString: string) => {
     const label = imageLabel(attrString);
     const caption = /caption="([^"]*)"/i.exec(attrString)?.[1];
     if (!caption) return label;
@@ -153,36 +155,28 @@ export function toPlainText(html: string): string {
   });
 
   // Convert links: <a href="url">text</a> → text (url)
-  text = text.replace(LINK_RE, (_, url, label) => linkToText(url, label));
+  text = linksToText(text);
 
   // Convert definition lists: <dl><dt>term</dt><dd>definition</dd></dl>
-  text = text.replace(/<dl>([\s\S]*?)<\/dl>/gi, (_, inner) => {
+  text = replaceElements(text, { open: /<dl(?=>)/i, close: /<\/dl>/i }, (inner) => {
     let result = inner;
-    result = result.replace(/<dt[^>]*>([\s\S]*?)<\/dt>/gi, (_: string, term: string) => `\n${stripTags(term).trim()}\n`);
-    result = result.replace(/<dd[^>]*>([\s\S]*?)<\/dd>/gi, (_: string, def: string) => `  ${stripTags(def).trim()}\n`);
+    result = replaceElements(result, { open: /<dt/i, close: /<\/dt>/i }, (term) => `\n${stripTags(term).trim()}\n`);
+    result = replaceElements(result, { open: /<dd/i, close: /<\/dd>/i }, (def) => `  ${stripTags(def).trim()}\n`);
     return result;
   });
 
   // Convert lists (handles nesting, mixed types, indentation)
-  text = convertLists(text);
+  text = processListsInText(text, 0);
 
   // Convert <br> and <hr>
   text = text.replace(/<br\s*\/?>/gi, '\n');
   text = text.replace(/<hr\s*\/?>/gi, '\n---\n');
 
   // Convert blockquotes (inside-out to handle nesting)
-  while (/<blockquote/i.test(text)) {
-    text = text.replace(
-      /<blockquote[^>]*>((?:(?!<blockquote)[\s\S])*?)<\/blockquote>/gi,
-      (_, content) => {
-        const lines = stripTags(content).trim().split('\n');
-        return lines.map((l: string) => `> ${l.trim()}`).join('\n') + '\n';
-      },
-    );
-  }
+  text = convertBlockquotes(text);
 
   // Convert code blocks: <pre><code>...</code></pre> → indented content
-  text = text.replace(/<pre><code[^>]*>([\s\S]*?)<\/code><\/pre>/gi, (_, content) => {
+  text = replaceElements(text, { open: /<pre><code/i, close: /<\/code><\/pre>/i }, (content) => {
     const lines = content.split('\n');
     if (lines.length > 0 && lines[lines.length - 1].trim() === '') {
       lines.pop();
@@ -191,7 +185,7 @@ export function toPlainText(html: string): string {
   });
 
   // Convert inline code: <code>text</code> → `text`
-  text = text.replace(/<code[^>]*>(.*?)<\/code>/gi, (_, content) => {
+  text = replaceElements(text, { open: /<code/i, close: /<\/code>/i, singleLine: true }, (content) => {
     return '`' + content + '`';
   });
 
@@ -206,7 +200,7 @@ export function toPlainText(html: string): string {
 
   // Convert paragraphs to double newlines
   text = text.replace(/<\/p>/gi, '\n\n');
-  text = text.replace(/<p[^>]*>/gi, '');
+  text = replaceTags(text, /<p[^>]*>/gi, '');
 
   // Strip all remaining HTML tags
   text = stripTags(text);
@@ -227,7 +221,106 @@ export function toPlainText(html: string): string {
   return text;
 }
 
-const LINK_RE = /<a\s+[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/gi;
+/**
+ * Replace matches of a sticky pattern that starts with an `<a>` tag. Openers
+ * that run into the same `>` are followed by the same text, so when one fails
+ * the search resumes after that tag.
+ */
+function replaceLinks(html: string, pattern: RegExp, replacer: (match: RegExpExecArray) => string): string {
+  const openRe = /<a\s/gi;
+  let out = '';
+  let copied = 0;
+  let open: RegExpExecArray | null;
+  while ((open = openRe.exec(html)) !== null) {
+    const tagEnd = html.indexOf('>', open.index);
+    if (tagEnd === -1) break;
+    pattern.lastIndex = open.index;
+    const match = pattern.exec(html);
+    if (!match) {
+      openRe.lastIndex = tagEnd + 1;
+      continue;
+    }
+    out += html.slice(copied, match.index) + replacer(match);
+    copied = match.index + match[0].length;
+    openRe.lastIndex = copied;
+  }
+  return out + html.slice(copied);
+}
+
+/**
+ * Spell out each `<a … href="url" …>label</a>` with a plain-text label: the
+ * matches of `<a\s+[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>`.
+ */
+function linksToText(html: string): string {
+  const openRe = /<a\s/gi;
+  let out = '';
+  let copied = 0;
+  let open: RegExpExecArray | null;
+  while ((open = openRe.exec(html)) !== null) {
+    const start = open.index;
+    const attrsStart = start + open[0].length;
+    const tagEnd = html.indexOf('>', attrsStart);
+    if (tagEnd === -1) break;
+    openRe.lastIndex = tagEnd + 1;
+
+    // The last href wins. Its value may hold a `>`, which moves the end of the
+    // tag; every href before it is closed inside the tag, so one more is enough.
+    const hrefs = [...html.slice(attrsStart, tagEnd).matchAll(/href="/gi)].slice(-2).reverse();
+    for (const href of hrefs) {
+      const urlStart = attrsStart + href.index! + href[0].length;
+      const urlEnd = html.indexOf('"', urlStart);
+      const end = urlEnd === -1 ? -1 : html.indexOf('>', urlEnd);
+      if (end === -1) continue;
+      const labelEnd = html.indexOf('<', end);
+      if (labelEnd === -1 || html.slice(labelEnd, labelEnd + 4).toLowerCase() !== '</a>') continue;
+      out += html.slice(copied, start) + linkToText(html.slice(urlStart, urlEnd), html.slice(end + 1, labelEnd));
+      copied = labelEnd + 4;
+      openRe.lastIndex = copied;
+      break;
+    }
+  }
+  return out + html.slice(copied);
+}
+
+/** Quotes and lists nested deeper than this are flattened, so the indentation can't outgrow the text. */
+const MAX_NESTING = 100;
+
+/**
+ * Prefix each line of a blockquote with `>`, once per level of nesting. A quote
+ * with no closing tag, or a closing tag with no quote, is left for the final
+ * tag strip.
+ */
+function convertBlockquotes(html: string): string {
+  // Each open quote's own tag, and its content so far.
+  const quotes: Array<{ tag: string; content: string }> = [];
+  let out = '';
+  const append = (text: string) => {
+    if (quotes.length > 0) quotes[quotes.length - 1].content += text;
+    else out += text;
+  };
+
+  const head = throughLastTag(html);
+  let copied = 0;
+  for (const match of head.matchAll(/<blockquote[^>]*>|<\/blockquote>/gi)) {
+    append(head.slice(copied, match.index));
+    copied = match.index! + match[0].length;
+    if (match[0][1] !== '/') {
+      quotes.push({ tag: match[0], content: '' });
+      continue;
+    }
+    const quote = quotes.pop();
+    if (!quote) {
+      append(match[0]);
+    } else if (quotes.length >= MAX_NESTING) {
+      append(quote.content);
+    } else {
+      const lines = stripTags(quote.content).trim().split('\n');
+      append(lines.map((line) => `> ${line.trim()}`).join('\n') + '\n');
+    }
+  }
+  append(html.slice(copied));
+  return out + quotes.map(({ tag, content }) => tag + content).join('');
+}
 
 /** A link as text: its label, with the URL after it unless the two are the same. */
 function linkToText(url: string, label: string): string {
@@ -266,23 +359,49 @@ const VOID_TAGS = new Set(['area', 'br', 'hr', 'img', 'input', 'source', 'wbr'])
  * piece of content once, as a reader of the default view would see it.
  */
 export function stripHidden(html: string): string {
-  const hiddenRe = /<([a-z][a-z0-9]*)\b[^>]*\bstyle="[^"]*\bdisplay\s*:\s*none\b[^"]*"[^>]*>/i;
+  // Where each hiding `style="…"` starts, and where the tag holding it ends.
+  const hiding: Array<{ index: number; tagEnd: number }> = [];
+  for (const match of html.matchAll(/\bstyle="/gi)) {
+    const valueStart = match.index! + match[0].length;
+    const valueEnd = html.indexOf('"', valueStart);
+    if (valueEnd === -1) break;
+    if (!/\bdisplay\s*:\s*none\b/i.test(html.slice(valueStart, valueEnd))) continue;
+    const tagEnd = html.indexOf('>', valueEnd);
+    if (tagEnd === -1) break;
+    hiding.push({ index: match.index!, tagEnd });
+  }
+  if (hiding.length === 0) return html;
+
+  const openRe = /<([a-z][a-z0-9]*)\b/gi;
+  const pairs = new TagPairs(html);
   let result = '';
-  let remaining = html;
-  let match: RegExpExecArray | null;
-  while ((match = hiddenRe.exec(remaining)) !== null) {
-    result += remaining.slice(0, match.index);
-    const tagName = match[1].toLowerCase();
-    const afterOpen = remaining.slice(match.index + match[0].length);
-    if (VOID_TAGS.has(tagName) || match[0].endsWith('/>')) {
-      remaining = afterOpen;
+  let copied = 0;
+  let next = 0;
+  let open: RegExpExecArray | null;
+  while (next < hiding.length && (open = openRe.exec(html)) !== null) {
+    while (next < hiding.length && hiding[next].index < openRe.lastIndex) next++;
+    const firstTagEnd = html.indexOf('>', openRe.lastIndex);
+    if (firstTagEnd === -1) break;
+    // The last hiding style in the tag, should it somehow have several.
+    let style: { index: number; tagEnd: number } | undefined;
+    for (let i = next; i < hiding.length && hiding[i].index < firstTagEnd; i++) style = hiding[i];
+    if (!style) {
+      // No style before this `>` for any opener that shares it.
+      openRe.lastIndex = firstTagEnd + 1;
       continue;
     }
-    const closeIndex = findMatchingClose(afterOpen, tagName);
-    // Unbalanced markup: drop the opening tag alone rather than guess at an end.
-    remaining = closeIndex === -1 ? afterOpen : afterOpen.slice(closeIndex + `</${tagName}>`.length);
+
+    result += html.slice(copied, open.index);
+    copied = style.tagEnd + 1;
+    const tagName = open[1].toLowerCase();
+    if (!VOID_TAGS.has(tagName) && html[style.tagEnd - 1] !== '/') {
+      // Unbalanced markup: drop the opening tag alone rather than guess at an end.
+      const close = pairs.closeOf(tagName, copied);
+      if (close !== -1) copied = close + `</${tagName}>`.length;
+    }
+    openRe.lastIndex = copied;
   }
-  return result + remaining;
+  return result + html.slice(copied);
 }
 
 /** Attributes off a directive marker, e.g. ` max="10,000" steps="4"`. */
@@ -495,12 +614,7 @@ const STEP_TEXT_MARKERS: Record<StepState, string> = {
 function stepLines(html: string): string[] {
   // Links are spelled out here rather than left to the generic pass below,
   // which runs after this block has already been flattened to text.
-  return decodeEntities(
-    html
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(new RegExp(LINK_RE.source, 'gi'), (_, url: string, label: string) => linkToText(url, label))
-      .replace(/<[^>]*>/g, ''),
-  )
+  return decodeEntities(stripTags(linksToText(html.replace(/<br\s*\/?>/gi, '\n'))))
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
@@ -530,64 +644,30 @@ function stepsToText(inner: string, attrString: string): string {
   return `${intro}\n${lines.join('\n')}\n`;
 }
 
-function convertLists(html: string): string {
-  return processListsInText(html, 0);
-}
-
 function processListsInText(text: string, depth: number): string {
-  const listOpenRe = /<(ul|ol)[^>]*>/i;
+  if (depth >= MAX_NESTING) return text;
+
+  const listOpenRe = /<(ul|ol)[^>]*>/gi;
+  const searchable = throughLastTag(text);
+  const pairs = new TagPairs(text);
   let result = '';
-  let remaining = text;
+  let copied = 0;
 
-  while (remaining.length > 0) {
-    const match = listOpenRe.exec(remaining);
-    if (!match) {
-      result += remaining;
-      break;
-    }
-
-    result += remaining.slice(0, match.index);
+  let match: RegExpExecArray | null;
+  while ((match = listOpenRe.exec(searchable)) !== null) {
     const tagName = match[1].toLowerCase();
-    const afterOpen = remaining.slice(match.index + match[0].length);
-    const closeIndex = findMatchingClose(afterOpen, tagName);
+    const contentStart = listOpenRe.lastIndex;
+    const close = pairs.closeOf(tagName, contentStart);
+    result += text.slice(copied, match.index);
+    copied = match.index;
+    if (close === -1) break;
 
-    if (closeIndex === -1) {
-      result += remaining.slice(match.index);
-      break;
-    }
-
-    const listContent = afterOpen.slice(0, closeIndex);
-    remaining = afterOpen.slice(closeIndex + `</${tagName}>`.length);
-    result += processListItems(listContent, tagName, depth);
+    result += processListItems(text.slice(contentStart, close), tagName, depth);
+    copied = close + `</${tagName}>`.length;
+    listOpenRe.lastIndex = copied;
   }
 
-  return result;
-}
-
-function findMatchingClose(html: string, tagName: string): number {
-  const openRe = new RegExp(`<${tagName}\\b[^>]*>`, 'gi');
-  const closeRe = new RegExp(`</${tagName}>`, 'gi');
-  let nesting = 1;
-  let searchFrom = 0;
-
-  while (nesting > 0) {
-    openRe.lastIndex = searchFrom;
-    closeRe.lastIndex = searchFrom;
-    const openMatch = openRe.exec(html);
-    const closeMatch = closeRe.exec(html);
-
-    if (!closeMatch) return -1;
-
-    if (openMatch && openMatch.index < closeMatch.index) {
-      nesting++;
-      searchFrom = openMatch.index + openMatch[0].length;
-    } else {
-      nesting--;
-      if (nesting === 0) return closeMatch.index;
-      searchFrom = closeMatch.index + closeMatch[0].length;
-    }
-  }
-  return -1;
+  return result + text.slice(copied);
 }
 
 function processListItems(html: string, listType: string, depth: number): string {
@@ -596,22 +676,22 @@ function processListItems(html: string, listType: string, depth: number): string
   let counter = 0;
 
   const liOpenRe = /<li[^>]*>/gi;
+  const searchable = throughLastTag(html);
+  const pairs = new TagPairs(html);
   let liMatch: RegExpExecArray | null;
 
-  while ((liMatch = liOpenRe.exec(html)) !== null) {
-    const start = liMatch.index + liMatch[0].length;
-    const afterLiOpen = html.slice(start);
-    const closeLiIndex = findMatchingClose(afterLiOpen, 'li');
-    if (closeLiIndex === -1) continue;
+  while ((liMatch = liOpenRe.exec(searchable)) !== null) {
+    const start = liOpenRe.lastIndex;
+    const close = pairs.closeOf('li', start);
+    if (close === -1) continue;
 
-    const liContent = afterLiOpen.slice(0, closeLiIndex);
+    const liContent = html.slice(start, close);
     counter++;
 
     const marker = listType === 'ol' ? `${counter}.` : '-';
 
     // Separate text content from nested sublists
-    const nestedListRe = /<(ul|ol)[^>]*>/i;
-    const nestedMatch = nestedListRe.exec(liContent);
+    const nestedMatch = /<(ul|ol)[^>]*>/i.exec(throughLastTag(liContent));
 
     if (nestedMatch) {
       const textPart = liContent.slice(0, nestedMatch.index);
@@ -628,29 +708,24 @@ function processListItems(html: string, listType: string, depth: number): string
       }
     }
 
-    liOpenRe.lastIndex = start + closeLiIndex + '</li>'.length;
+    liOpenRe.lastIndex = close + '</li>'.length;
   }
 
   return result;
 }
 
 function convertTables(html: string): string {
-  const tableRe = /<table>[\s\S]*?<\/table>/gi;
-  return html.replace(tableRe, (tableHtml) => {
+  return replaceElements(html, { open: /<table(?=>)/i, close: /<\/table>/i }, (_, { index, end }) => {
+    let tableHtml = html.slice(index, end);
     // An all-empty header row means "headerless table" — drop the row.
     const headerless = EMPTY_TABLE_HEADER_RE.test(tableHtml);
     if (headerless) tableHtml = tableHtml.replace(EMPTY_TABLE_HEADER_RE, '');
 
     const rows: string[][] = [];
-    const rowRe = /<tr>([\s\S]*?)<\/tr>/gi;
-    let rowMatch: RegExpExecArray | null;
-
-    while ((rowMatch = rowRe.exec(tableHtml)) !== null) {
+    for (const row of findElements(tableHtml, { open: /<tr(?=>)/i, close: /<\/tr>/i })) {
       const cells: string[] = [];
-      const cellRe = /<(?:th|td)[^>]*>([\s\S]*?)<\/(?:th|td)>/gi;
-      let cellMatch: RegExpExecArray | null;
-      while ((cellMatch = cellRe.exec(rowMatch[1])) !== null) {
-        cells.push(stripTags(cellMatch[1]).trim());
+      for (const cell of findElements(row.inner, { open: /<(?:th|td)/i, close: /<\/(?:th|td)>/i })) {
+        cells.push(stripTags(cell.inner).trim());
       }
       if (cells.length > 0) rows.push(cells);
     }
@@ -685,13 +760,6 @@ function convertTables(html: string): string {
 /** Length of a still-encoded string once its entities are decoded. */
 function visibleLength(text: string): number {
   return decodeEntities(text).length;
-}
-
-function stripTags(html: string): string {
-  // No tag can start after the last `>`. Stopping there keeps a long run of
-  // unclosed `<` from being rescanned to the end of the text for each one.
-  const end = html.lastIndexOf('>') + 1;
-  return html.slice(0, end).replace(/<[^>]*>/g, '') + html.slice(end);
 }
 
 function escapeRegExp(s: string): string {

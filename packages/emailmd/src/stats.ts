@@ -7,11 +7,8 @@
  * this, so the two can never disagree about a value or which way it went.
  */
 
-import { stripTags, trendTone, GOOD_VALUES, type TrendDirection, type TrendTone } from './bar.js';
-
-// The first list in the block is the data; `<ol>` works the same as `<ul>`.
-const LIST_RE = /<([uo])l[^>]*>([\s\S]*?)<\/\1l>/;
-const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
+import { trendTone, GOOD_VALUES, type TrendDirection, type TrendTone } from './bar.js';
+import { firstList, listItems, stripTags } from './html-scan.js';
 
 /**
  * A trailing parenthetical, which is where a tile's change is written.
@@ -106,15 +103,14 @@ export function parseStats(
     good = 'up';
   }
 
-  const list = LIST_RE.exec(content);
+  // The first list in the block is the data; `<ol>` works the same as `<ul>`.
+  const list = firstList(content);
   if (!list) return { intro: content, items: [], skipped: 0, warnings };
 
   const items: StatItem[] = [];
   let skipped = 0;
-  const re = new RegExp(ITEM_RE.source, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(list[2])) !== null) {
-    const item = parseItem(match[1], match[2], good);
+  for (const { attrs: itemAttrs, inner } of listItems(list.inner)) {
+    const item = parseItem(itemAttrs, inner, good);
     if (item) items.push(item);
     else skipped++;
   }

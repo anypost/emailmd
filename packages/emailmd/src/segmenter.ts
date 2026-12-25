@@ -18,6 +18,7 @@ import {
   MARKER_RATING_CLOSE,
   MARKER_RAW_CLOSE,
 } from './constants.js';
+import { findElements, forwardFinder } from './html-scan.js';
 import type { RenderWarning } from './warnings.js';
 
 export type SegmentType = 'text' | 'callout' | 'centered' | 'highlight' | 'header' | 'footer' | 'button' | 'button-group' | 'image' | 'hr' | 'table' | 'hero' | 'columns' | 'spacer' | 'social' | 'accordion' | 'chart'
@@ -255,21 +256,23 @@ function splitOnImages(segments: Segment[]): Segment[] {
 
 function splitOnDirectives(html: string): Segment[] {
   const segments: Segment[] = [];
-  let remaining = html;
+  // Each finder remembers its next match, so a directive type that does not
+  // occur is searched for once rather than again after every other directive.
+  const finders = PARAMETERIZED_DIRECTIVES.map((pd) => ({ ...pd, next: forwardFinder(html, pd.re) }));
+  let at = 0;
 
-  while (remaining.length > 0) {
+  while (at < html.length) {
     let earliest: { pos: number; type: SegmentType; openLen: number; close: string; attrs?: Record<string, string> } | null = null;
     for (const pair of DIRECTIVE_PAIRS) {
-      const pos = remaining.indexOf(pair.open);
+      const pos = html.indexOf(pair.open, at);
       if (pos !== -1 && (earliest === null || pos < earliest.pos)) {
         earliest = { pos, type: pair.type, openLen: pair.open.length, close: pair.close };
       }
     }
 
     // Check parameterized directives (regex-based)
-    for (const pd of PARAMETERIZED_DIRECTIVES) {
-      pd.re.lastIndex = 0;
-      const pdMatch = pd.re.exec(remaining);
+    for (const pd of finders) {
+      const pdMatch = pd.next(at);
       if (pdMatch && (earliest === null || pdMatch.index < earliest.pos)) {
         const attrs = parseMarkerAttrs(pdMatch[1]);
         earliest = {
@@ -284,32 +287,33 @@ function splitOnDirectives(html: string): Segment[] {
 
 
     if (!earliest) {
+      const remaining = html.slice(at);
       if (remaining.trim()) {
         segments.push({ type: 'text', content: remaining });
       }
       break;
     }
 
-    const before = remaining.slice(0, earliest.pos);
+    const before = html.slice(at, earliest.pos);
     if (before.trim()) {
       segments.push({ type: 'text', content: before });
     }
 
-    const afterOpen = remaining.slice(earliest.pos + earliest.openLen);
-    const closePos = afterOpen.indexOf(earliest.close);
+    const contentStart = earliest.pos + earliest.openLen;
+    const closePos = html.indexOf(earliest.close, contentStart);
     if (closePos === -1) {
-      segments.push({ type: 'text', content: remaining.slice(earliest.pos) });
+      segments.push({ type: 'text', content: html.slice(earliest.pos) });
       break;
     }
 
-    const innerContent = afterOpen.slice(0, closePos);
+    const innerContent = html.slice(contentStart, closePos);
     const segment: Segment = { type: earliest.type, content: innerContent };
     if (earliest.attrs) {
       segment.attrs = earliest.attrs;
     }
     segments.push(segment);
 
-    remaining = afterOpen.slice(closePos + earliest.close.length);
+    at = closePos + earliest.close.length;
   }
 
   return segments;
@@ -444,8 +448,6 @@ function splitOnDividers(segments: Segment[]): Segment[] {
   return result;
 }
 
-const TABLE_RE = /<table>[\s\S]*?<\/table>/;
-
 function splitOnTables(segments: Segment[]): Segment[] {
   const result: Segment[] = [];
   for (const seg of segments) {
@@ -453,16 +455,16 @@ function splitOnTables(segments: Segment[]): Segment[] {
       result.push(seg);
       continue;
     }
-    let text = seg.content;
-    let match: RegExpExecArray | null;
-    while ((match = TABLE_RE.exec(text)) !== null) {
-      const before = text.slice(0, match.index);
+    let copied = 0;
+    for (const { index, end } of findElements(seg.content, { open: /<table(?=>)/, close: /<\/table>/ })) {
+      const before = seg.content.slice(copied, index);
       if (before.trim()) {
         result.push({ type: 'text', content: before });
       }
-      result.push({ type: 'table', content: match[0] });
-      text = text.slice(match.index + match[0].length);
+      result.push({ type: 'table', content: seg.content.slice(index, end) });
+      copied = end;
     }
+    const text = seg.content.slice(copied);
     if (text.trim()) {
       result.push({ type: 'text', content: text });
     }

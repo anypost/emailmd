@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it';
 import { decodeHTMLStrict } from 'entities';
 import { extractFrontmatter } from './frontmatter.js';
+import { findNamedElements, stripTags, throughLastTag } from './html-scan.js';
 import { render } from './index.js';
 import { stripHidden } from './plaintext.js';
 
@@ -81,12 +82,19 @@ const ICON_MAX_PX = 48;
  * text, and icons and tracking pixels are not content images.
  */
 function measureVisible(html: string): { text: string; imageWeight: number } {
-  const body = stripHidden(
-    html
-      .replace(/<head[\s\S]*?<\/head>/i, '')
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, ''),
-  );
+  const visible = html.replace(/<head[\s\S]*?<\/head>/i, '');
+  // Only a comment that is closed is one, so search no further than the last `-->`.
+  const commentsEnd = visible.lastIndexOf('-->') + 3;
+  const markup = commentsEnd === 2
+    ? visible
+    : visible.slice(0, commentsEnd).replace(/<!--[\s\S]*?-->/g, '') + visible.slice(commentsEnd);
+  let content = '';
+  let copied = 0;
+  for (const { index, end } of findNamedElements(markup, ['style', 'script'], 'i')) {
+    content += markup.slice(copied, index);
+    copied = end;
+  }
+  const body = stripHidden(content + markup.slice(copied));
 
   // An image can be no wider than its column, which MJML names by its share
   // of the width (`mj-column-per-33-…`), so an image with no width of its own
@@ -97,7 +105,7 @@ function measureVisible(html: string): { text: string; imageWeight: number } {
   }));
 
   let imageWeight = 0;
-  for (const match of body.matchAll(/<img\b([^>]*)>/gi)) {
+  for (const match of throughLastTag(body).matchAll(/<img\b([^>]*)>/gi)) {
     const attrs = match[1];
     const width = Number(/\bwidth="(\d+)"/i.exec(attrs)?.[1] ?? NaN);
     const height = Number(/\bheight="(\d+)"/i.exec(attrs)?.[1] ?? NaN);
@@ -107,7 +115,7 @@ function measureVisible(html: string): { text: string; imageWeight: number } {
     imageWeight += Math.min(1, byWidth, column?.share ?? 1);
   }
 
-  const text = decodeHTMLStrict(body.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  const text = decodeHTMLStrict(stripTags(body, ' ')).replace(/\s+/g, ' ').trim();
   return { text, imageWeight };
 }
 

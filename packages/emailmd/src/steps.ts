@@ -7,11 +7,7 @@
  * block through this, so the two can never disagree about where a reader is.
  */
 
-import { stripTags } from './bar.js';
-
-// The first list in the block is the data; its open tag carries `<ol start>`.
-const LIST_RE = /<([uo])l([^>]*)>([\s\S]*?)<\/\1l>/;
-const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
+import { firstList, listItems, stripTags } from './html-scan.js';
 
 // Task-list checkboxes reach us as characters: the parser swaps the `<input>`
 // out before any of this, because email clients strip form controls.
@@ -129,11 +125,12 @@ export function parseSteps(
   attrs: Record<string, string | undefined> = {},
 ): StepsData {
   const warnings: string[] = [];
-  const list = LIST_RE.exec(content);
+  // The first list in the block is the data; its open tag carries `<ol start>`.
+  const list = firstList(content);
   if (!list) return { intro: content, items: [], tracker: false, skipped: 0, warnings };
 
   let start = 1;
-  const listStart = /\bstart="(\d+)"/.exec(list[2])?.[1];
+  const listStart = /\bstart="(\d+)"/.exec(list.attrs)?.[1];
   if (listStart) start = parseInt(listStart, 10);
   if (attrs.start !== undefined) {
     const raw = attrs.start.trim();
@@ -143,10 +140,8 @@ export function parseSteps(
 
   const parsed: Array<NonNullable<ReturnType<typeof parseItem>>> = [];
   let skipped = 0;
-  const re = new RegExp(ITEM_RE.source, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(list[3])) !== null) {
-    const entry = parseItem(match[1], match[2], start + parsed.length);
+  for (const { attrs: itemAttrs, inner } of listItems(list.inner)) {
+    const entry = parseItem(itemAttrs, inner, start + parsed.length);
     if (entry) parsed.push(entry);
     else skipped++;
   }

@@ -7,6 +7,8 @@
  * plain-text renderers of each can never disagree about a number.
  */
 
+import { firstElement, stripTags } from './html-scan.js';
+
 // Leading digit required, so a bare "$" or "%" is not read as a value.
 const NUMBER_RE = /-?\d[\d,]*(?:\.\d+)?/;
 
@@ -17,9 +19,6 @@ const NUMBER_RE = /-?\d[\d,]*(?:\.\d+)?/;
  * `12,000 13,500` reads as two points and `12,19,15` as three.
  */
 const SERIES_NUMBER_RE = /-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/g;
-
-/** The paragraph carrying the value; anything after it renders below the drawing. */
-const VALUE_PARAGRAPH_RE = /<p>([\s\S]*?)<\/p>/;
 
 export interface LabelValue {
   /** Text before the last colon; empty when the source is a bare value. */
@@ -43,13 +42,6 @@ export interface Series {
   displays: string[];
 }
 
-export function stripTags(html: string): string {
-  // No tag can start after the last `>`. Stopping there keeps a long run of
-  // unclosed `<` from being rescanned to the end of the text for each one.
-  const end = html.lastIndexOf('>') + 1;
-  return html.slice(0, end).replace(/<[^>]*>/g, '') + html.slice(end);
-}
-
 /** Read a number out of authored text, tolerating thousands separators. */
 export function parseNumber(text: string | undefined): number | null {
   if (text === undefined) return null;
@@ -67,14 +59,15 @@ export function parseNumber(text: string | undefined): number | null {
  * commentary, and is handed back as its own paragraph to render below.
  */
 export function splitValueLine(content: string): ValueLine {
-  const paragraph = VALUE_PARAGRAPH_RE.exec(content);
-  const inner = paragraph ? paragraph[1] : content;
+  // The paragraph carrying the value; anything after it renders below the drawing.
+  const paragraph = firstElement(content, { open: /<p(?=>)/, close: /<\/p>/ });
+  const inner = paragraph ? paragraph.inner : content;
 
   const wrap = inner.indexOf('\n');
   const line = stripTags(wrap === -1 ? inner : inner.slice(0, wrap));
   const trailing = wrap === -1 ? '' : `<p>${inner.slice(wrap + 1)}</p>`;
   const rest = paragraph
-    ? content.slice(0, paragraph.index) + trailing + content.slice(paragraph.index + paragraph[0].length)
+    ? content.slice(0, paragraph.index) + trailing + content.slice(paragraph.end)
     : '';
 
   return { line, rest };

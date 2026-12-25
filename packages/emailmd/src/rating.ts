@@ -8,11 +8,8 @@
  * how many are lit.
  */
 
-import { parseLabelValue, stripTags, splitValueLine } from './bar.js';
-
-// The first list in the block is the data; `<ol>` works the same as `<ul>`.
-const LIST_RE = /<([uo])l[^>]*>([\s\S]*?)<\/\1l>/;
-const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
+import { parseLabelValue, splitValueLine } from './bar.js';
+import { firstList, listItems, stripTags } from './html-scan.js';
 
 /** Whether a score is drawn to the nearest glyph or the nearest half. */
 export type RatingPrecision = 'half' | 'full';
@@ -126,7 +123,8 @@ export function parseRating(
   const showValues = attrs.values !== 'false';
   const base = { max, precision, showValues, warnings };
 
-  const list = LIST_RE.exec(content);
+  // The first list in the block is the data; `<ol>` works the same as `<ul>`.
+  const list = firstList(content);
 
   // A list is a breakdown — one score per criterion. Without one the block is a
   // single headline score on its own line, the shape `progress` uses, and any
@@ -141,10 +139,8 @@ export function parseRating(
 
   const items: RatingItem[] = [];
   let skipped = 0;
-  const re = new RegExp(ITEM_RE.source, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(list[2])) !== null) {
-    const parsed = parseLabelValue(stripTags(match[2]));
+  for (const { inner } of listItems(list.inner)) {
+    const parsed = parseLabelValue(stripTags(inner));
     if (!parsed) {
       skipped++;
       continue;
@@ -155,7 +151,7 @@ export function parseRating(
   return {
     ...base,
     intro: content.slice(0, list.index),
-    rest: content.slice(list.index + list[0].length),
+    rest: content.slice(list.end),
     items,
     skipped,
   };

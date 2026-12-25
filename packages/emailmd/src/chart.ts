@@ -6,7 +6,8 @@
  * outputs can never disagree about which items or scale a chart has.
  */
 
-import { parseLabelValue, stripTags } from './bar.js';
+import { parseLabelValue } from './bar.js';
+import { firstList, listItems, stripTags } from './html-scan.js';
 
 /** One bar: a label, the value as written, and its numeric magnitude. */
 export interface ChartItem {
@@ -28,10 +29,6 @@ export interface ChartData {
   skipped: number;
 }
 
-// The first list in the block is the data; `<ol>` works the same as `<ul>`.
-const LIST_RE = /<([uo])l[^>]*>([\s\S]*?)<\/\1l>/;
-const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
-
 function parseItem(attrString: string, inner: string): ChartItem | null {
   // A chart bar needs a label; a bare number has nothing to name it.
   const parsed = parseLabelValue(stripTags(inner));
@@ -43,15 +40,14 @@ function parseItem(attrString: string, inner: string): ChartItem | null {
 
 /** Pull the intro text and `Label: value` bars out of a chart block's HTML. */
 export function parseChart(content: string): ChartData {
-  const list = LIST_RE.exec(content);
+  // The first list in the block is the data; `<ol>` works the same as `<ul>`.
+  const list = firstList(content);
   if (!list) return { intro: content, items: [], skipped: 0 };
 
   const items: ChartItem[] = [];
   let skipped = 0;
-  const re = new RegExp(ITEM_RE.source, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(list[2])) !== null) {
-    const item = parseItem(match[1], match[2]);
+  for (const { attrs: itemAttrs, inner } of listItems(list.inner)) {
+    const item = parseItem(itemAttrs, inner);
     if (item) items.push(item);
     else skipped++;
   }

@@ -29,6 +29,14 @@ const cases: [name: string, markdown: string, options?: RenderOptions][] = [
   ['long run of unclosed {{ in a heading', `# ${'{{'.repeat(60_000)}\n`, untrusted],
   ['link URL with a long run of unclosed {{', `[a](https://x.example/${'{{'.repeat(60_000)})\n`, untrusted],
   ['long run of the template placeholder', `EMAILMDTPL${'X'.repeat(250_000)}`, untrusted],
+  // Raw HTML, which is allowed by default
+  ...['h1', 'code', 'p', 'pre', 'ul', 'li', 'a', 'img', 'blockquote', 'table'].map(
+    (tag): [string, string] => [`long run of unfinished <${tag}`, `<div>${`<${tag} `.repeat(120_000 / (tag.length + 2))}`],
+  ),
+  ['long run of unclosed <li>', `<ul>${'<li>'.repeat(40_000)}</ul>`],
+  ['long run of unclosed <blockquote>', '<blockquote>'.repeat(10_000)],
+  ['long run of unclosed hidden elements', `<div>${'<div style="display:none">'.repeat(8_000)}`],
+  ['long run of href attributes', `<div><a ${'href="x" '.repeat(20_000)}`],
   ['unclosed <img> with a long run of tabs', `<p><a ><img${'\t'.repeat(3000)}x`],
   ['paragraph of links with extra whitespace in the tag', `<p>${'<a  href="x">a</a>'.repeat(24)}z</p>`],
 ];
@@ -40,6 +48,32 @@ describe('regular expressions do not backtrack on hostile input', () => {
     await render(markdown, options);
     expect(performance.now() - start).toBeLessThan(LIMIT_MS);
   }, 60_000);
+});
+
+// These looped forever. Nothing can interrupt a synchronous loop, so if one comes
+// back the run stops here instead of reporting a failure.
+describe('a blockquote that is never closed', () => {
+  it.each([
+    ['on its own', '<blockquote>', ''],
+    ['inside text', 'a <blockquote> b', 'a  b'],
+    ['around a closed one', '<blockquote>a<blockquote>b</blockquote>', 'a> b'],
+    ['cut off inside its tag', '<div>a</div><blockquote', 'a'],
+  ])('%s still renders', async (_, markdown, expected) => {
+    const { text } = await render(markdown);
+    expect(text).toContain(expected);
+  });
+
+  it.each(['stats', 'breakdown', 'chart', 'steps'])('left open by a quoted list in ::: %s still renders', async (directive) => {
+    const { text } = await render(`::: ${directive}\n> - Orders: 12\n:::\n\n> quoted\n`, untrusted);
+    expect(text).toContain('Orders');
+    expect(text).toContain('> quoted');
+  });
+
+  it('prefixes nested quotes once per level', async () => {
+    const { text } = await render('> a\n>\n> > b\n');
+    expect(text).toContain('> a');
+    expect(text).toContain('> > b');
+  });
 });
 
 describe('the rewritten expressions still match what they did', () => {

@@ -7,12 +7,9 @@
  * (aligned columns) read a block through this, so the two never disagree.
  */
 
-import { parseNumber, stripTags, trendTone, GOOD_VALUES, type TrendDirection, type TrendTone } from './bar.js';
+import { parseNumber, trendTone, GOOD_VALUES, type TrendDirection, type TrendTone } from './bar.js';
+import { firstList, listItems, stripTags } from './html-scan.js';
 import { splitDelta } from './stats.js';
-
-// The first list in the block is the data. An `<ol>` ranks its rows.
-const LIST_RE = /<([uo])l([^>]*)>([\s\S]*?)<\/\1l>/;
-const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
 
 /**
  * Attributes written at the end of an item's first line. markdown-it-attrs
@@ -114,16 +111,17 @@ export function parseBreakdown(
     good = 'up';
   }
 
-  const list = LIST_RE.exec(content);
+  // The first list in the block is the data. An `<ol>` ranks its rows.
+  const list = firstList(content);
   if (!list) return { intro: content, items: [], ranked: false, skipped: 0, warnings };
 
-  const ranked = list[1] === 'o';
-  const start = ranked ? parseInt(/\bstart="(-?\d+)"/.exec(list[2])?.[1] ?? '1', 10) : 1;
+  const ranked = list.name === 'ol';
+  const start = ranked ? parseInt(/\bstart="(-?\d+)"/.exec(list.attrs)?.[1] ?? '1', 10) : 1;
 
   const items: BreakdownItem[] = [];
   let skipped = 0;
-  for (const match of list[3].matchAll(new RegExp(ITEM_RE.source, 'g'))) {
-    const item = parseItem(match[1], match[2], good, warnings);
+  for (const { attrs: itemAttrs, inner } of listItems(list.inner)) {
+    const item = parseItem(itemAttrs, inner, good, warnings);
     if (!item) {
       skipped++;
       continue;

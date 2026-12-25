@@ -4,6 +4,7 @@ import { dataColorOf, mutedColorOf, negativeColorOf, positiveColorOf, type Theme
 import type { RenderWarning } from './warnings.js';
 import { escapeHtml, escapeAttrValue, isCssColor, isCssLength, isSafeUrl, normalizeCssLength } from './sanitize.js';
 import { EMPTY_TABLE_HEADER_RE } from './constants.js';
+import { findElements, forwardFinder, replaceTags, stripTags } from './html-scan.js';
 import { parseChart, resolveChartMax } from './chart.js';
 import { barPercent, TREND_ARROWS } from './bar.js';
 import { parseProgress, type ProgressData } from './progress.js';
@@ -432,8 +433,38 @@ export function buildDocument(body: string, theme: Theme, meta?: WrapperMeta): s
 </mjml>`;
 }
 
+/**
+ * Replace each `<img>` tag carrying one of the style attributes: the matches of
+ * `<img\s[^>]*?\b(?:valign|float|border-radius)="[^"]*"[^>]*>`.
+ */
+function replaceStyledImages(html: string, replacer: (tag: string) => string): string {
+  const nextAttr = forwardFinder(html, /\b(?:valign|float|border-radius)="[^"]*"/);
+  const openRe = /<img\s/g;
+  let out = '';
+  let copied = 0;
+  let open: RegExpExecArray | null;
+  while ((open = openRe.exec(html)) !== null) {
+    const attr = nextAttr(openRe.lastIndex);
+    if (!attr) break;
+    const tagEnd = html.indexOf('>', openRe.lastIndex);
+    if (tagEnd === -1) break;
+    if (attr.index > tagEnd) {
+      // No attribute before this `>` for any opener that shares it.
+      openRe.lastIndex = tagEnd + 1;
+      continue;
+    }
+    // The attribute's value may hold a `>`, so look for the tag's end after it.
+    const end = html.indexOf('>', attr.index + attr[0].length);
+    if (end === -1) break;
+    out += html.slice(copied, open.index) + replacer(html.slice(open.index, end + 1));
+    copied = end + 1;
+    openRe.lastIndex = copied;
+  }
+  return out + html.slice(copied);
+}
+
 function processInlineImages(html: string): string {
-  return html.replace(/<img\s[^>]*?\b(?:valign|float|border-radius)="[^"]*"[^>]*?\/?>/g, (tag) => {
+  return replaceStyledImages(html, (tag) => {
     const styles: string[] = [];
 
     // Extract and remove valign
@@ -843,22 +874,20 @@ function renderHeroSegment(segment: Segment, theme: Theme, ctx?: SegmentContext)
 
 /** Split accordion content on headings: each heading opens a new panel. */
 function parseAccordionPanels(content: string): { intro: string; panels: Array<{ title: string; body: string }> } {
-  const headingRe = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/g;
   const panels: Array<{ title: string; body: string }> = [];
   let intro = '';
   let lastTitle: string | null = null;
   let lastEnd = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = headingRe.exec(content)) !== null) {
-    const before = content.slice(lastEnd, match.index);
+  for (const heading of findElements(content, { open: /<h[1-6]/, close: /<\/h[1-6]>/ })) {
+    const before = content.slice(lastEnd, heading.index);
     if (lastTitle === null) {
       intro = before;
     } else {
       panels.push({ title: lastTitle, body: before });
     }
-    lastTitle = match[1].replace(/<[^>]*>/g, '').trim();
-    lastEnd = match.index + match[0].length;
+    lastTitle = stripTags(heading.inner).trim();
+    lastEnd = heading.end;
   }
   if (lastTitle !== null) {
     panels.push({ title: lastTitle, body: content.slice(lastEnd) });
@@ -2253,8 +2282,6 @@ function socialNetworkForUrl(href: string): string {
   return 'web';
 }
 
-const SOCIAL_LINK_RE = /<a\s+([^>]*)>([\s\S]*?)<\/a>/g;
-
 /**
  * Where the default social icons are served from: one `<network>.png` per
  * name in {@link SOCIAL_NETWORKS}, plus `web`. MJML's own defaults hotlink a
@@ -2266,15 +2293,13 @@ const DEFAULT_SOCIAL_ICON_BASE = 'https://www.emailmd.dev/icons/social/';
 
 function renderSocialSegment(segment: Segment, theme: Theme, ctx?: SegmentContext): string {
   const links: Array<{ href: string; label: string; icon?: string }> = [];
-  const re = new RegExp(SOCIAL_LINK_RE.source, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(segment.content)) !== null) {
-    const hrefMatch = match[1].match(/href="([^"]*)"/);
+  for (const { attrs, inner } of findElements(segment.content, { open: /<a\s/, close: /<\/a>/ })) {
+    const hrefMatch = attrs.match(/href="([^"]*)"/);
     if (!hrefMatch) continue;
-    const iconMatch = match[1].match(/\bicon="([^"]*)"/);
+    const iconMatch = attrs.match(/\bicon="([^"]*)"/);
     links.push({
       href: hrefMatch[1],
-      label: match[2].replace(/<[^>]*>/g, '').trim(),
+      label: stripTags(inner).trim(),
       icon: iconMatch?.[1],
     });
   }
@@ -2673,7 +2698,9 @@ export interface MjmlCompileError {
  * icon URLs set via icon-wrapped=/icon-unwrapped= are left untouched.
  */
 function themeAccordionIcons(html: string, theme: Theme): string {
-  return html.replace(/<img[^>]*class="mj-accordion-(more|less)"[^>]*\/?>/g, (tag, kind: string) => {
+  return replaceTags(html, /<img[^>]*>/g, (tag) => {
+    const kind = /[^>]*class="mj-accordion-(more|less)"/.exec(tag)?.[1];
+    if (!kind) return tag;
     if (!tag.includes('src="https://i.imgur.com/')) return tag;
     const glyph = kind === 'more' ? '+' : '−';
     return `<span class="mj-accordion-${kind}" style="display:none;width:32px;height:32px;font-size:24px;line-height:32px;text-align:center;color:${escapeAttrValue(theme.headingColor)};">${glyph}</span>`;
