@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Short inputs can no longer stall `render()` and `lint()` (ReDoS).** Several regular expressions backtracked heavily on crafted Markdown, blocking the process while they ran. Some worked with `allowHtml: false`: a `::: steps` or `::: timeline` item of many paragraphs ending in a code block (exponential, seconds from about 200 characters), a color such as `rgb(` followed by thousands of spaces (cubic), and very long `hsl()` colors, `border-radius` and other lengths, `::: stats` and `::: breakdown` rows, and runs of `<` or unclosed `{{` (quadratic). Two needed raw HTML: an unclosed `<img` followed by thousands of tabs, and a paragraph of links written with extra whitespace after `<a`. The same input is now accepted without the backtracking, so output is unchanged. Reported by F1Security Team HLML (@HLMLSAMDO).
+
 ## [0.13.3] — 2026-11-13
 
 ### Security

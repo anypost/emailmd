@@ -20,7 +20,7 @@ const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
  * `(last 30 days)` is part of the value. Without that rule an author could not
  * write a parenthetical at all without it turning into a trend line.
  */
-const DELTA_RE = /^([\s\S]*?)\s*\(([^()]*)\)$/;
+const DELTA_RE = /^([\s\S]*)\(([^()]*)\)$/;
 const UP_RE = /^[+▲↑]\s*/;
 const DOWN_RE = /^[-−–▼↓]\s*/;
 

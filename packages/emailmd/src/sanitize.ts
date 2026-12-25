@@ -9,6 +9,8 @@
  *   and/or validated before interpolation.
  */
 
+import { createTagScanner } from './template-tags.js';
+
 /** Full-value template tokens ({{ x }}, {% x %}, ${x}, %%x%%, [[x]], *|X|*) pass validation untouched — the sending app resolves them after render. */
 const TEMPLATE_TOKEN_RE = /^(\{\{[\s\S]+\}\}|\{%[\s\S]+%\}|\$\{[\s\S]+\}|%%[\s\S]+%%|\[\[[\s\S]+\]\]|\*\|[A-Z_][^|\n]*\|\*)$/;
 
@@ -36,7 +38,7 @@ export function escapeAttrValue(value: string): string {
 }
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const FUNC_COLOR_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[\d.,%\s/-]+\s*\)$/i;
+const FUNC_COLOR_RE = /^(?:rgb|rgba|hsl|hsla)\([\d.,%\s/-]+\)$/i;
 const NAMED_COLOR_RE = /^[a-z]+$/i;
 
 /** True when the value is a plausible, injection-safe CSS color (hex, rgb/hsl functional, named) or a template token. */
@@ -45,7 +47,7 @@ export function isCssColor(value: string): boolean {
   return HEX_COLOR_RE.test(v) || FUNC_COLOR_RE.test(v) || NAMED_COLOR_RE.test(v) || isTemplateToken(v);
 }
 
-const LENGTH_TOKEN_RE = /^-?\d*\.?\d+(?:px|em|rem|pt|%)?$/;
+const LENGTH_TOKEN_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|%)?$/;
 
 /** True for 1–4 space-separated CSS length tokens (e.g. `8px`, `50%`, `8px 16px`) or a template token. */
 export function isCssLength(value: string): boolean {
@@ -56,7 +58,7 @@ export function isCssLength(value: string): boolean {
   return tokens.every((t) => LENGTH_TOKEN_RE.test(t));
 }
 
-const BARE_NUMBER_RE = /^-?\d*\.?\d+$/;
+const BARE_NUMBER_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
 /**
  * Append `px` to bare numeric tokens (`8` → `8px`, `8 16` → `8px 16px`).
@@ -77,10 +79,16 @@ const URL_SCHEME_RE = /^([a-z][a-z0-9+.-]*):/i;
 const BLOCKED_SCHEMES = new Set(['javascript', 'vbscript', 'data', 'file']);
 
 /**
- * Every template tag in a value, matched lazily so each tag ends at its own
+ * Every template tag in a value, found so that each tag ends at its own
  * first closing delimiter. Same syntaxes as {@link TEMPLATE_TOKEN_RE}.
  */
-const TEMPLATE_TAGS_RE = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}|%%[\s\S]*?%%|\[\[[\s\S]*?\]\]|\*\|[A-Z_][^|\n]*\|\*/g;
+const templateTags = createTagScanner([
+  ['{{', '}}'],
+  ['{%', '%}'],
+  ['${', '}'],
+  ['%%', '%%'],
+  ['[[', ']]'],
+]);
 
 /**
  * True when the URL has no scheme (relative), a safe scheme (http, https,
@@ -97,9 +105,8 @@ const TEMPLATE_TAGS_RE = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}|%%[\s\S]*?
  * scheme and passes, as before.
  */
 export function isSafeUrl(value: string): boolean {
-  const v = value
-    .replace(/[\t\n\r]/g, '')
-    .replace(TEMPLATE_TAGS_RE, '')
+  const v = templateTags
+    .replace(value.replace(/[\t\n\r]/g, ''), () => '')
     .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
   const match = v.match(URL_SCHEME_RE);
   if (!match) return true;

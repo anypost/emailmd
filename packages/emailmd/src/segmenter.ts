@@ -75,8 +75,10 @@ function parseMarkerAttrs(attrString: string): Record<string, string> {
   return attrs;
 }
 
-// Matches <p> containing only <a> tags (one or more) with optional whitespace between them
-const BUTTON_PARA_RE = /<p>\s*((?:<a\s+[^>]*>[^<]*<\/a>\s*)+)<\/p>/g;
+// Matches <p> containing only <a> tags (one or more) with optional whitespace between them.
+// `(?!\s)` leaves one way to read the whitespace after `<a`; without it, `\s+` and
+// `[^>]*` share it, and a paragraph of such links backtracks exponentially.
+const BUTTON_PARA_RE = /<p>\s*((?:<a\s+(?!\s)[^>]*>[^<]*<\/a>\s*)+)<\/p>/g;
 const INNER_LINK_RE = /<a\s+([^>]*)>([^<]*)<\/a>/g;
 
 function parseButtonAttrs(attrString: string): { isButton: boolean; href: string; variant?: string; color?: string; width?: string; fallback?: string; borderRadius?: string } {
@@ -176,7 +178,7 @@ function extractButtonsFrom(html: string, buttons: Segment[]): string {
 // Matches block-level images: <p><img ...></p> or <p><a ...><img ...></a></p>
 // Group 1: <a> attributes (optional, for linked images)
 // Group 2: <img> attributes
-const BLOCK_IMAGE_RE = /<p>\s*(?:<a\s+([^>]*)>\s*)?<img\s+([^>]*)\/?\s*>\s*(?:<\/a>\s*)?<\/p>/g;
+const BLOCK_IMAGE_RE = /<p>\s*(?:<a\s+(?!\s)([^>]*)>\s*)?<img\s+(?!\s)([^>]*)>\s*(?:<\/a>\s*)?<\/p>/g;
 
 function parseHtmlAttrs(attrString: string): Record<string, string> {
   const attrs: Record<string, string> = {};

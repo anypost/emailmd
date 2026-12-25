@@ -44,7 +44,10 @@ export interface Series {
 }
 
 export function stripTags(html: string): string {
-  return html.replace(/<[^>]*>/g, '');
+  // No tag can start after the last `>`. Stopping there keeps a long run of
+  // unclosed `<` from being rescanned to the end of the text for each one.
+  const end = html.lastIndexOf('>') + 1;
+  return html.slice(0, end).replace(/<[^>]*>/g, '') + html.slice(end);
 }
 
 /** Read a number out of authored text, tolerating thousands separators. */

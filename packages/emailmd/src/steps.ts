@@ -84,7 +84,7 @@ function splitOnColon(html: string): { title: string; description: string } {
 function flattenBlocks(html: string): string {
   const trimmed = html.trim();
   if (!trimmed) return '';
-  if (/^(?:<p>[\s\S]*?<\/p>\s*)+$/.test(trimmed)) {
+  if (/^<p>[\s\S]*<\/p>\s*$/.test(trimmed)) {
     return [...trimmed.matchAll(/<p>([\s\S]*?)<\/p>/g)]
       .map((m) => m[1].trim())
       .join('<br /><br />');

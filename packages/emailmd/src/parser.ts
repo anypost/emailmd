@@ -9,6 +9,7 @@ import sup from 'markdown-it-sup';
 import { registerDirectives } from './directives/index.js';
 import { highlightCode } from './highlight.js';
 import { escapeHtml, isSafeUrl } from './sanitize.js';
+import { createTagScanner } from './template-tags.js';
 
 const md = new MarkdownIt({
   html: true,
@@ -125,17 +126,24 @@ md.core.ruler.push('sanitize_attrs', (state) => {
 // option (set in mjml.ts) protects `{{ }}` from MJML's PostCSS pass. The two
 // layers are complementary — both are needed to preserve `[text]({{ url }})`
 // end-to-end through the pipeline.
-const TEMPLATE_TAG_RE = /(\{\{\{[\s\S]*?\}\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[\s\S]*?\}|%%[\s\S]*?%%|\*\|[A-Z_][^|\n]*?\|\*)/g;
+const templateTags = createTagScanner([
+  ['{{{', '}}}'],
+  ['{{', '}}'],
+  ['{%', '%}'],
+  ['${', '}'],
+  ['%%', '%%'],
+]);
 
 function shieldTemplateTags(input: string): { text: string; tags: string[]; prefix: string } {
   // Pick a placeholder prefix that does not occur in the source, so a literal
   // "EMAILMDTPL0ENDTPL" typed by the user can never be mistaken for (or
   // cross-substituted with) a shielded template tag.
-  let prefix = 'EMAILMDTPL';
-  while (input.includes(prefix)) prefix += 'X';
+  const taken = input.match(/EMAILMDTPLX*/g) ?? [];
+  const longest = taken.reduce((max, s) => Math.max(max, s.length), 0);
+  const prefix = 'EMAILMDTPL'.padEnd(longest + 1, 'X');
 
   const tags: string[] = [];
-  const text = input.replace(TEMPLATE_TAG_RE, (match) => {
+  const text = templateTags.replace(input, (match) => {
     const idx = tags.length;
     tags.push(match);
     return `${prefix}${idx}ENDTPL`;

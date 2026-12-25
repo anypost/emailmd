@@ -6,7 +6,7 @@
 
 type Rgb = [r: number, g: number, b: number];
 
-const NUMBER = String.raw`[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?`;
+const NUMBER = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
 /** A number with an optional `%` (or `none`, read as 0), captured whole. */
 const COMPONENT = String.raw`(${NUMBER}%?|none)`;
 /** A hue: a number with an optional angle unit. */
@@ -15,7 +15,7 @@ const HUE = String.raw`(${NUMBER}(?:deg|grad|rad|turn)?|none)`;
 const ALPHA = String.raw`(?:\s*[/,]\s*${COMPONENT})?`;
 
 const OKLCH_RE = new RegExp(String.raw`^oklch\(\s*${COMPONENT}\s+${COMPONENT}\s+${HUE}${ALPHA}\s*\)$`, 'i');
-const HSL_RE = new RegExp(String.raw`^hsla?\(\s*${HUE}\s*[\s,]\s*${COMPONENT}\s*[\s,]\s*${COMPONENT}${ALPHA}\s*\)$`, 'i');
+const HSL_RE = new RegExp(String.raw`^hsla?\(\s*${HUE}(?:\s*,\s*|\s+)${COMPONENT}(?:\s*,\s*|\s+)${COMPONENT}${ALPHA}\s*\)$`, 'i');
 
 /** A component as a number, where `100%` maps to `percentScale`. */
 function component(raw: string, percentScale: number): number {

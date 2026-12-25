@@ -19,7 +19,7 @@ const ITEM_RE = /<li([^>]*)>([\s\S]*?)<\/li>/g;
  * only lifts `{…}` from the end of an item's *last* line onto the `<li>`, but
  * the first line is where a row's data, and so its `{good=down}`, is written.
  */
-const LINE_ATTRS_RE = /\s*\{([^{}]*=[^{}]*)\}\s*$/;
+const LINE_ATTRS_RE = /\{([^{}=]*=[^{}]*)\}\s*$/;
 const ATTR_PAIR_RE = /([\w-]+)=("[^"]*"|'[^']*'|[^\s"']+)/g;
 
 export interface BreakdownItem {

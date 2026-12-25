@@ -8,6 +8,7 @@ import {
   MARKER_HERO_CLOSE,
   EMPTY_TABLE_HEADER_RE,
 } from './constants.js';
+import { createTagScanner } from './template-tags.js';
 import { parseChart, resolveChartMax } from './chart.js';
 import { barPercent, parseNumber, TREND_ARROWS } from './bar.js';
 import { parseProgress, type ProgressData } from './progress.js';
@@ -105,7 +106,7 @@ export function toPlainText(html: string): string {
 
   // Convert buttons: <p><a href="url" button="">Text</a></p> → Text: url
   // Handles both single and multiple buttons in one paragraph
-  text = text.replace(/<p>\s*((?:<a\s+[^>]*>[^<]*<\/a>\s*)+)<\/p>/g, (match, inner) => {
+  text = text.replace(/<p>\s*((?:<a\s+(?!\s)[^>]*>[^<]*<\/a>\s*)+)<\/p>/g, (match, inner) => {
     const linkRe = /<a\s+([^>]*?)>([^<]*)<\/a>/g;
     let linkMatch;
     const results: string[] = [];
@@ -135,7 +136,7 @@ export function toPlainText(html: string): string {
   // A linked image can carry its caption on the link instead; it goes after
   // the link's URL, the same place it sits under the image in the HTML.
   text = text.replace(
-    /<a\s+([^>]*)>\s*<img\s+([^>]*)>\s*<\/a>/gi,
+    /<a\s+(?!\s)([^>]*)>\s*<img\s+(?!\s)([^>]*)>\s*<\/a>/gi,
     (match, linkAttrs: string, imgAttrs: string) => {
       const caption = /caption="([^"]*)"/i.exec(linkAttrs)?.[1];
       const href = /href="([^"]*)"/i.exec(linkAttrs)?.[1];
@@ -144,7 +145,7 @@ export function toPlainText(html: string): string {
       return label ? `${linkToText(href, label)}\n${caption}` : `${caption} (${href})`;
     },
   );
-  text = text.replace(/<img\s+([^>]*)>/gi, (_, attrString: string) => {
+  text = text.replace(/<img\s+(?!\s)([^>]*)>/gi, (_, attrString: string) => {
     const label = imageLabel(attrString);
     const caption = /caption="([^"]*)"/i.exec(attrString)?.[1];
     if (!caption) return label;
@@ -687,7 +688,10 @@ function visibleLength(text: string): number {
 }
 
 function stripTags(html: string): string {
-  return html.replace(/<[^>]*>/g, '');
+  // No tag can start after the last `>`. Stopping there keeps a long run of
+  // unclosed `<` from being rescanned to the end of the text for each one.
+  const end = html.lastIndexOf('>') + 1;
+  return html.slice(0, end).replace(/<[^>]*>/g, '') + html.slice(end);
 }
 
 function escapeRegExp(s: string): string {
@@ -695,14 +699,16 @@ function escapeRegExp(s: string): string {
 }
 
 /** Matches common template token delimiters: {{...}}, {%...%}, <%...%>, ${...}, %%...%%, *|...|* */
-const TEMPLATE_TOKEN_RE = /(\{\{\{[\s\S]*?\}\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|&lt;%[\s\S]*?%&gt;|<%[\s\S]*?%>|\$\{[\s\S]*?\}|%%[\s\S]*?%%|\*\|[A-Z_][^|\n]*?\|\*)/g;
+const templateTags = createTagScanner([
+  ['{{{', '}}}'],
+  ['{{', '}}'],
+  ['{%', '%}'],
+  ['&lt;%', '%&gt;'],
+  ['<%', '%>'],
+  ['${', '}'],
+  ['%%', '%%'],
+]);
 
 function toUpperCasePreserveTokens(str: string): string {
-  const parts = str.split(TEMPLATE_TOKEN_RE);
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 0) {
-      parts[i] = parts[i].toUpperCase();
-    }
-  }
-  return parts.join('');
+  return templateTags.replace(str, (tag) => tag, (text) => text.toUpperCase());
 }
